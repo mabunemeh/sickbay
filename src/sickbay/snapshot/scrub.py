@@ -27,10 +27,17 @@ _PUBLIC_SUFFIXES = frozenset(
         "test", "invalid", "localhost",
     }
 )  # fmt: skip
-_ENV_LINE = re.compile(rb"^([ \t]*Environment=)(.*)$", re.MULTILINE)
-_ENV_TOKEN = re.compile(
-    rb'(?<!\S)(?:"([A-Za-z_][A-Za-z0-9_]*)=(?:[^"\\]|\\.)*"|([A-Za-z_][A-Za-z0-9_]*)=\S*)'
+# Unit-file directives whose values are secrets, with systemd's backslash-newline continuation
+# lines (comment lines inside a continued value are part of the block, and get redacted too).
+_SECRET_LINE = re.compile(
+    rb"^([ \t]*(Environment|SetCredential|SetCredentialEncrypted)=)"
+    # An escaped backslash does not continue; comment lines inside a continuation are skipped.
+    rb"((?:(?:[^\n\\]|\\[^\n])*\\\r?\n(?:[ \t]*[#;][^\n]*\n)*)*[^\n]*)",
+    re.MULTILINE,
 )
+_ENV_NAME = re.compile(rb"""(["']?)([A-Za-z_][A-Za-z0-9_]*)=""")
+_CONTINUATION = re.compile(rb"(\\\r?\n)")
+_REDACTED = b"<redacted>"
 # Known over-scrub: the dash form also matches any six dash-separated hex pairs that are not MACs.
 _MAC = re.compile(
     rb"(?<![" + _W + rb":-])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?![" + _W + rb":-])"
@@ -125,6 +132,48 @@ def gather_facts(source: Source) -> HostFacts:
         machine_id=text("/etc/machine-id").strip().lower(),
         domains=tuple(sorted(d for d in domains if d and d not in _PUBLIC_SUFFIXES)),
     )
+
+
+def _env_words(value: bytes) -> list[tuple[bool, bytes]]:
+    """Split an Environment= value into (is_word, bytes) pieces, quote-aware like systemd.
+
+    Whitespace and continuation (backslash-newline) pieces are kept verbatim. A quoted part
+    may sit anywhere in a word and may span a continuation; an unterminated quote runs to the
+    end of the value.
+    """
+    pieces: list[tuple[bool, bytes]] = []
+    i, n = 0, len(value)
+    while i < n:
+        m = _CONTINUATION.match(value, i)
+        if m:
+            pieces.append((False, m.group(1)))
+            i = m.end()
+            continue
+        if value[i : i + 1].isspace():
+            pieces.append((False, value[i : i + 1]))
+            i += 1
+            continue
+        start, quote = i, 0
+        while i < n:
+            c = value[i]
+            if quote:
+                if c == 0x5C:  # backslash escapes the next byte, newline included
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = 0
+            elif c in b"\"'":
+                quote = c
+            elif c == 0x5C:
+                if _CONTINUATION.match(value, i):
+                    break
+                i += 2
+                continue
+            elif value[i : i + 1].isspace():
+                break
+            i += 1
+        pieces.append((True, value[start : min(i, n)]))
+    return pieces
 
 
 def _word_pattern(words: list[bytes], flags: int = 0) -> re.Pattern[bytes] | None:
@@ -230,14 +279,43 @@ class Scrubber:
         out = self._mac_map[key]
         return out.replace(":", "-").encode("ascii") if "-" in raw else out.encode("ascii")
 
-    def _env_sub(self, m: re.Match[bytes]) -> bytes:
-        def tok(t: re.Match[bytes]) -> bytes:
+    def _env_value(self, value: bytes) -> bytes:
+        """Keep each assignment's name, redact its value; redact words that are not assignments."""
+        out = []
+        for is_word, piece in _env_words(value):
+            if not is_word:
+                out.append(piece)
+                continue
             self.counts["env"] += 1
-            if t.group(1):
-                return b'"' + t.group(1) + b"=<redacted>" + b'"'
-            return t.group(2) + b"=<redacted>"
+            name = _ENV_NAME.match(piece)
+            if name is None:
+                out.append(_REDACTED)
+            else:
+                quote = name.group(1)
+                out.append(quote + name.group(2) + b"=" + _REDACTED + quote)
+        return b"".join(out)
 
-        return m.group(1) + _ENV_TOKEN.sub(tok, m.group(2))
+    def _credential_value(self, value: bytes) -> bytes:
+        """Keep the credential id (up to the first colon), redact the rest of every line."""
+        head, colon, rest = value.partition(b":")
+        if not colon:
+            head, rest = b"", value
+        out = []
+        for piece in _CONTINUATION.split(rest):
+            core = piece.strip()
+            if _CONTINUATION.fullmatch(piece) or not core:
+                out.append(piece)
+            else:
+                start = piece.index(core)
+                out.append(piece[:start] + _REDACTED + piece[start + len(core) :])
+        if any(_REDACTED in p for p in out):
+            self.counts["credential"] += 1
+        return head + colon + b"".join(out)
+
+    def _secret_sub(self, m: re.Match[bytes]) -> bytes:
+        if m.group(2) == b"Environment":
+            return m.group(1) + self._env_value(m.group(3))
+        return m.group(1) + self._credential_value(m.group(3))
 
     def _counting(
         self, rule: str, repl: Callable[[re.Match[bytes]], bytes]
@@ -249,7 +327,7 @@ class Scrubber:
         return inner
 
     def scrub(self, data: bytes) -> bytes:
-        data = _ENV_LINE.sub(self._env_sub, data)
+        data = _SECRET_LINE.sub(self._secret_sub, data)
         if self._machine_id:
             data = self._machine_id.sub(self._counting("machine_id", lambda m: b"0" * 32), data)
         if self._host_re:

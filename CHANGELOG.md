@@ -12,7 +12,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `sickbay capture DEST [--since S] [--no-scrub]`: collects `/proc`,
   `/sys/fs/cgroup`, `/etc` and `/run/systemd` evidence, allowlisted command
   output and the journal from a live systemd host. Scrubs hostnames, users,
-  IPs, MACs, the machine id and `Environment=` values by default.
+  IPs, MACs, the machine id, `Environment=` values and inline `SetCredential=` /
+  `SetCredentialEncrypted=` values by default (continuation lines included).
 - `sickbay verify SNAPSHOT`: checks every size and hash and rejects stray files.
 - Snapshot reader and the `HostView` protocol that later tools will read through.
 - Three seed incidents (`fd-exhaustion`, `memory-ceiling-parent-slice`, `restart-loop`) with

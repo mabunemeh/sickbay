@@ -19,7 +19,8 @@ sickbay tool ./snap read_file --args '{"path": "/proc/meminfo"}'
 
 `capture` reads `/proc`, `/sys/fs/cgroup`, `/etc` and `/run/systemd`, runs a
 fixed list of commands and takes the journal. Hostnames, users, IPs, MACs, the
-machine id and `Environment=` values are scrubbed unless `--no-scrub` is given.
+machine id, `Environment=` and `SetCredential=` values are scrubbed unless `--no-scrub`
+is given.
 Use `--since=-1h` (with the equals sign) for relative times.
 
 `tool` runs one allowlisted, size-capped tool (`list_units`, `unit_status`,

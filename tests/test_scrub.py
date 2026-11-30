@@ -193,3 +193,72 @@ def test_replacements_skip_real_own_addresses() -> None:
     facts = HostFacts(own_ips=("192.0.2.1",))
     out = scrub("8.8.8.8 192.0.2.1", facts).split()
     assert "192.0.2.1" not in out and out[0] != out[1]
+
+
+BS = "\\"
+
+
+def test_environment_single_quoted_values_redacted() -> None:
+    assert scrub("Environment='PASSWORD=hunter2 x' 'B=y'\n") == (
+        "Environment='PASSWORD=<redacted>' 'B=<redacted>'\n"
+    )
+
+
+def test_environment_continuation_lines_redacted() -> None:
+    # systemd joins backslash-newline lines and skips comment lines inside the continuation.
+    text = f'Environment="A=1" {BS}\n# note\n  "PASSWORD=hunter2" B=x\nExecStart=/x\n'
+    out = scrub(text)
+    assert "hunter2" not in out
+    assert out.endswith('  "PASSWORD=<redacted>" B=<redacted>\nExecStart=/x\n')
+    assert f'Environment="A=<redacted>" {BS}\n' in out
+
+
+def test_environment_quoted_value_spanning_a_continuation() -> None:
+    assert (
+        scrub(f'Environment="MSG=a {BS}\nsecret" Z=1\n')
+        == 'Environment="MSG=<redacted>" Z=<redacted>\n'
+    )
+
+
+def test_environment_odd_words_redacted() -> None:
+    assert scrub('Environment=A=foo"bar baz" C=1\n') == "Environment=A=<redacted> C=<redacted>\n"
+    assert scrub('Environment="TOKEN=pw x\nExecStart=/keep\n') == (
+        'Environment="TOKEN=<redacted>"\nExecStart=/keep\n'
+    )
+    assert scrub("Environment=notanassignment\n") == "Environment=<redacted>\n"
+
+
+def test_escaped_backslash_does_not_continue() -> None:
+    assert scrub(f"Environment=D=4 {BS}{BS}\nExecStart=/keep\n") == (
+        "Environment=D=<redacted> <redacted>\nExecStart=/keep\n"
+    )
+
+
+def test_set_credential_value_redacted_id_kept() -> None:
+    text = "SetCredential=dbpass:hunter2:x\nSetCredential=\nLoadCredential=x:/etc/h\n"
+    assert scrub(text) == (
+        "SetCredential=dbpass:<redacted>\nSetCredential=\nLoadCredential=x:/etc/h\n"
+    )
+    assert scrub("SetCredential=nocolon\n") == "SetCredential=<redacted>\n"
+
+
+def test_set_credential_encrypted_multiline_redacted() -> None:
+    # The shape `systemd-creds encrypt -p` prints.
+    text = (
+        f"SetCredentialEncrypted=tok: {BS}\n"
+        f"        Whxqht+dQJax1aZeCGLxmiAAAAABAAAA {BS}\n"
+        "        AAAAAAAAAAAAAAA=\n"
+        "ExecStart=/keep\n"
+    )
+    assert scrub(text) == (
+        f"SetCredentialEncrypted=tok: {BS}\n"
+        f"        <redacted> {BS}\n"
+        "        <redacted>\n"
+        "ExecStart=/keep\n"
+    )
+
+
+def test_secret_counts() -> None:
+    s = Scrubber(FACTS)
+    s.scrub(b"SetCredential=a:b\nEnvironment=X=1 Y=2\r\nExecStart=/x\r\n")
+    assert dict(s.counts) == {"credential": 1, "env": 2}
