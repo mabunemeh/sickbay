@@ -10,25 +10,22 @@ from sickbay.tools.base import (
     Args,
     Result,
     Tool,
-    ToolError,
-    kind_no_follow,
     limit_property,
+    require_dir,
     rows_result,
     schema,
-    symlink_error,
 )
 from sickbay.tools.paths import check_listable, check_path_syntax, is_listable, join
 
 
 def run(view: HostView, args: Args) -> Result:
     path = check_listable(check_path_syntax(args["path"]))
-    kind = kind_no_follow(view, path)
-    if kind is None:
-        raise ToolError("not_found", "no such directory in this snapshot")
-    if kind == "symlink":
-        raise symlink_error(view, path)
-    if kind != "dir":
-        raise ToolError("not_a_directory", "path is not a directory; use read_file")
+    require_dir(
+        view,
+        path,
+        missing="no such directory in this snapshot",
+        not_dir="path is not a directory; use read_file",
+    )
     names = sorted(n for n in view.list_dir(path) if is_listable(join(path, n)))
     result = rows_result("entries", names, args.get("limit", ROW_LIMIT_DEFAULT))
     entries: list[dict[str, Any]] = []

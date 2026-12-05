@@ -11,6 +11,7 @@ from sickbay.tools.base import (
     Tool,
     clip,
     command_text,
+    is_decimal,
     limit_property,
     rows_result,
     schema,
@@ -21,7 +22,7 @@ COLUMNS = ("pid", "ppid", "user", "stat", "rss", "vsz", "nlwp", "etimes", "args"
 
 
 def _int(text: str) -> int:
-    return int(text) if text.isascii() and text.isdigit() else -1
+    return int(text) if is_decimal(text) else -1
 
 
 def parse_ps(text: str) -> list[dict[str, str]]:

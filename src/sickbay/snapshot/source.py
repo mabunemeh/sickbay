@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import socket
+import stat
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from sickbay.snapshot.commands import (
     JOURNAL_TIMEOUT,
     LIST_UNITS_ID,
     SHOW_ID,
+    journal_argv,
     loaded_units,
     show_argv,
     static_argv,
@@ -52,9 +54,9 @@ class Source(Protocol):
     def self_pid(self) -> int: ...
 
 
-def parse_stat_ppid(stat: bytes) -> int:
+def parse_stat_ppid(data: bytes) -> int:
     """ppid from /proc/<pid>/stat (the comm field may contain spaces and parentheses)."""
-    return int(stat.rsplit(b")", 1)[1].split()[1])
+    return int(data.rsplit(b")", 1)[1].split()[1])
 
 
 class LiveSource:
@@ -75,8 +77,6 @@ class LiveSource:
             st = os.lstat(path)
         except FileNotFoundError:
             return None
-        import stat
-
         if stat.S_ISLNK(st.st_mode):
             return "symlink"
         if stat.S_ISDIR(st.st_mode):
@@ -138,8 +138,7 @@ class LiveSource:
         return CommandResult(argv, res.exit_code, res.stdout)
 
     def journal(self) -> Iterator[dict[str, Any]]:
-        argv = ("journalctl", "-o", "json", "--no-pager", f"--since={self.since}")
-        for line in self.run(argv, JOURNAL_TIMEOUT).stdout.splitlines():
+        for line in self.run(journal_argv(self.since), JOURNAL_TIMEOUT).stdout.splitlines():
             if line.strip():
                 yield json.loads(line)
 

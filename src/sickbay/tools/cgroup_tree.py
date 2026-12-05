@@ -9,14 +9,12 @@ from sickbay.tools.base import (
     Args,
     Result,
     Tool,
-    ToolError,
     decode,
     echo,
-    kind_no_follow,
     read_regular,
+    require_dir,
     rows_result,
     schema,
-    symlink_error,
 )
 from sickbay.tools.paths import CGROUP_ROOT, cgroup_path, check_readable, join
 
@@ -31,30 +29,34 @@ FILES = (
 )
 
 
+def _read_if_file(view: HostView, path: str) -> bytes | None:
+    """A regular file's bytes; None for anything else (links are never followed)."""
+    if view.kind(path) != "file":
+        return None
+    return read_regular(view, check_readable(path))
+
+
 def _node(view: HostView, host: str, cg: str) -> dict[str, Any]:
     node: dict[str, Any] = {"path": cg}
     for name in FILES:
-        if view.kind(join(host, name)) == "file":
-            data = read_regular(view, check_readable(join(host, name)))
-            if data is not None:
-                node[name] = decode(data)
-    if view.kind(join(host, "cgroup.procs")) == "file":
-        procs = read_regular(view, check_readable(join(host, "cgroup.procs")))
-        if procs is not None:
-            node["procs_count"] = sum(1 for line in procs.splitlines() if line.strip())
+        data = _read_if_file(view, join(host, name))
+        if data is not None:
+            node[name] = decode(data)
+    procs = _read_if_file(view, join(host, "cgroup.procs"))
+    if procs is not None:
+        node["procs_count"] = sum(1 for line in procs.splitlines() if line.strip())
     return node
 
 
 def run(view: HostView, args: Args) -> Result:
     cg = args.get("path", "/")
     host = cgroup_path(cg)
-    kind = kind_no_follow(view, host)
-    if kind is None:
-        raise ToolError("not_found", f"no cgroup {echo(cg)} in this snapshot")
-    if kind == "symlink":
-        raise symlink_error(view, host)
-    if kind != "dir":
-        raise ToolError("not_a_directory", f"not a cgroup directory: {echo(cg)}")
+    require_dir(
+        view,
+        host,
+        missing=f"no cgroup {echo(cg)} in this snapshot",
+        not_dir=f"not a cgroup directory: {echo(cg)}",
+    )
     depth = args.get("depth", 1)
     found: list[tuple[str, str]] = []
     level = [(host, cg)]

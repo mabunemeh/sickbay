@@ -38,9 +38,12 @@ class SnapshotWriter:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    def add_file(self, path: str, data: bytes, note: str | None = None) -> None:
+    def _claim(self, path: str) -> None:
         if path in self._files or path in self._symlinks:
             raise ValueError(f"duplicate snapshot path: {path}")
+
+    def add_file(self, path: str, data: bytes, note: str | None = None) -> None:
+        self._claim(path)
         disk = disk_path(path)
         self._write(disk, data)
         entry: dict[str, Any] = {
@@ -54,8 +57,7 @@ class SnapshotWriter:
         self._files[path] = entry
 
     def add_symlink(self, path: str, target: str) -> None:
-        if path in self._files or path in self._symlinks:
-            raise ValueError(f"duplicate snapshot path: {path}")
+        self._claim(path)
         self._symlinks[path] = target
 
     def add_command(self, command_id: str, argv: list[str], exit_code: int, stdout: bytes) -> None:

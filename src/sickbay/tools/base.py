@@ -102,6 +102,11 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", "replace")
 
 
+def is_decimal(text: str) -> bool:
+    """ASCII digits only (str.isdigit alone also accepts other scripts' digits)."""
+    return text.isascii() and text.isdigit()
+
+
 def rows_result(key: str, rows: list[Any], limit: int) -> Result:
     shown = rows[:limit]
     return {
@@ -148,6 +153,17 @@ def kind_no_follow(view: HostView, path: str) -> Kind | None:
         if k != "dir":
             raise ToolError("not_a_directory", f"a parent of the path is not a directory: {parent}")
     return view.kind(path)
+
+
+def require_dir(view: HostView, path: str, *, missing: str, not_dir: str) -> None:
+    """Raise unless path is a real directory: not_found, is_symlink or not_a_directory."""
+    k = kind_no_follow(view, path)
+    if k is None:
+        raise ToolError("not_found", missing)
+    if k == "symlink":
+        raise symlink_error(view, path)
+    if k != "dir":
+        raise ToolError("not_a_directory", not_dir)
 
 
 def read_regular(view: HostView, path: str) -> bytes | None:

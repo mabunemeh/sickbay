@@ -87,6 +87,10 @@ def loaded_units(list_units_stdout: bytes) -> list[str]:
     return sorted(units)
 
 
+def journal_argv(since: str) -> tuple[str, ...]:
+    return ("journalctl", "-o", "json", "--no-pager", f"--since={since}")
+
+
 def show_argv(units: list[str]) -> tuple[str, ...]:
     # "--": the root slice is named "-.slice", which would parse as an option.
     return ("systemctl", "show", "--no-pager", "-p", ",".join(SHOW_PROPERTIES), "--", *units)

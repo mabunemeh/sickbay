@@ -13,6 +13,7 @@ from sickbay.tools.base import (
     Result,
     Tool,
     clip,
+    is_decimal,
     limit_property,
     rows_result,
     schema,
@@ -44,7 +45,7 @@ def field_text(entry: dict[str, Any], key: str) -> str | None:
 
 
 def iso_utc(usec: str) -> str | None:
-    if not usec.isascii() or not usec.isdigit():
+    if not is_decimal(usec):
         return None
     seconds, micros = divmod(int(usec), 1_000_000)
     try:
@@ -77,7 +78,7 @@ def _row(entry: dict[str, Any]) -> dict[str, Any]:
 
 def _sort_key(item: tuple[int, dict[str, Any]]) -> tuple[int, int]:
     usec = field_text(item[1], "__REALTIME_TIMESTAMP") or ""
-    return (int(usec) if usec.isascii() and usec.isdigit() else 0, item[0])
+    return (int(usec) if is_decimal(usec) else 0, item[0])
 
 
 def run(view: HostView, args: Args) -> Result:
@@ -90,7 +91,7 @@ def run(view: HostView, args: Args) -> Result:
             continue
         if priority_max is not None:
             prio = field_text(entry, "PRIORITY") or ""
-            if not (prio.isascii() and prio.isdigit() and int(prio) <= priority_max):
+            if not (is_decimal(prio) and int(prio) <= priority_max):
                 continue
         if contains is not None and contains not in (field_text(entry, "MESSAGE") or ""):
             continue

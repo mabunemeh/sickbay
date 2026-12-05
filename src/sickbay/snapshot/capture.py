@@ -15,6 +15,7 @@ from sickbay.snapshot.commands import (
     PS_ID,
     SHOW_ID,
     STATIC_COMMANDS,
+    journal_argv,
     loaded_units,
     show_argv,
 )
@@ -110,21 +111,24 @@ def filter_ps(stdout: bytes, excluded: set[int], child_roots: set[int]) -> bytes
 
 
 def _filter_procs(data: bytes, excluded: set[int]) -> bytes:
-    kept = [ln for ln in data.splitlines(keepends=True) if ln.strip() not in _pid_bytes(excluded)]
-    return b"".join(kept)
-
-
-def _pid_bytes(pids: set[int]) -> set[bytes]:
-    return {str(p).encode() for p in pids}
+    drop = {str(p).encode() for p in excluded}
+    return b"".join(ln for ln in data.splitlines(keepends=True) if ln.strip() not in drop)
 
 
 class _Capturer:
-    def __init__(self, source: Source, writer: SnapshotWriter, scrubber: Scrubber | None) -> None:
+    def __init__(
+        self,
+        source: Source,
+        writer: SnapshotWriter,
+        scrubber: Scrubber | None,
+        excluded: set[int],
+        child_roots: set[int],
+    ) -> None:
         self.src = source
         self.w = writer
         self.scrubber = scrubber
-        self.excluded: set[int] = set()
-        self.child_roots: set[int] = set()
+        self.excluded = excluded
+        self.child_roots = child_roots
         self.outputs: dict[str, bytes] = {}
 
     def s(self, data: bytes) -> bytes:
@@ -132,6 +136,9 @@ class _Capturer:
 
     def s_str(self, text: str) -> str:
         return self.scrubber.scrub_str(text) if self.scrubber else text
+
+    def os_error(self, exc: OSError, fallback: str, path: str) -> None:
+        self.w.add_error(self.s_str(exc.strerror or fallback), path=path)
 
     # -- filesystem --------------------------------------------------------------------------
 
@@ -143,12 +150,18 @@ class _Capturer:
                 self.w.add_error("not found", path=path)
             return None
         except OSError as exc:
-            self.w.add_error(self.s_str(exc.strerror or type(exc).__name__), path=path)
+            self.os_error(exc, type(exc).__name__, path)
             return None
         if path.endswith("/cgroup.procs"):
             data = _filter_procs(data, self.excluded)
         self.w.add_file(path, self.s(data))
         return data
+
+    def copy_symlink(self, path: str) -> None:
+        try:
+            self.w.add_symlink(path, self.s_str(self.src.readlink(path)))
+        except OSError as exc:
+            self.os_error(exc, "readlink failed", path)
 
     def copy_tree(self, root: str) -> None:
         try:
@@ -156,7 +169,7 @@ class _Capturer:
         except _VANISHED:
             return
         except OSError as exc:
-            self.w.add_error(self.s_str(exc.strerror or type(exc).__name__), path=root)
+            self.os_error(exc, type(exc).__name__, root)
             return
         for name in names:
             path = f"{root}/{name}"
@@ -166,10 +179,15 @@ class _Capturer:
             elif kind == "file":
                 self.copy_file(path)
             elif kind == "symlink":
-                try:
-                    self.w.add_symlink(path, self.s_str(self.src.readlink(path)))
-                except OSError as exc:
-                    self.w.add_error(self.s_str(exc.strerror or "readlink failed"), path=path)
+                self.copy_symlink(path)
+
+    def copy_etc_files(self) -> None:
+        for path in ETC_FILES:
+            kind = self.src.kind(path)
+            if kind == "file":
+                self.copy_file(path)
+            elif kind == "symlink":
+                self.copy_symlink(path)
 
     def walk_cgroups(self, path: str) -> None:
         for name in CGROUP_FILES:
@@ -178,7 +196,7 @@ class _Capturer:
         try:
             names = self.src.listdir(path)
         except OSError as exc:
-            self.w.add_error(self.s_str(exc.strerror or "listdir failed"), path=path)
+            self.os_error(exc, "listdir failed", path)
             return
         for name in names:
             if self.src.kind(f"{path}/{name}") == "dir":
@@ -191,7 +209,7 @@ class _Capturer:
         except _VANISHED:
             return None
         except OSError as exc:
-            self.w.add_error(self.s_str(exc.strerror or "listdir failed"), path=base)
+            self.os_error(exc, "listdir failed", base)
             return None
         lines = []
         for fd in fds:
@@ -213,9 +231,7 @@ class _Capturer:
             except _VANISHED:
                 continue
             except OSError as exc:
-                self.w.add_error(
-                    self.s_str(exc.strerror or "read failed"), path=f"/proc/{pid}/cmdline"
-                )
+                self.os_error(exc, "read failed", f"/proc/{pid}/cmdline")
                 continue
             if not cmdline:
                 continue  # kernel thread (or zombie): no cmdline
@@ -256,9 +272,8 @@ class _Capturer:
             self.w.add_error("no loaded units to show", ident=SHOW_ID)
 
     def capture_journal(self, since: str) -> None:
-        argv = ("journalctl", "-o", "json", "--no-pager", f"--since={since}")
         try:
-            res = self.src.run(argv, JOURNAL_TIMEOUT)
+            res = self.src.run(journal_argv(since), JOURNAL_TIMEOUT)
         except (OSError, TimeoutError) as exc:
             self.w.add_error(self.s_str(str(exc)), ident="journal")
             self.w.write_journal([], since)
@@ -308,22 +323,14 @@ def capture(
     """Capture `source` into `dest` and return the manifest."""
     scrubber = Scrubber(gather_facts(source)) if scrub else None
     writer = SnapshotWriter(dest)
-    cap = _Capturer(source, writer, scrubber)
-    cap.excluded, cap.child_roots = observer_pids(source.process_table(), source.self_pid())
+    excluded, child_roots = observer_pids(source.process_table(), source.self_pid())
+    cap = _Capturer(source, writer, scrubber, excluded, child_roots)
 
     cap.capture_proc()
     cap.walk_cgroups(CGROUP_ROOT)
     for tree in (*ETC_TREES, *RUN_TREES):
         cap.copy_tree(tree)
-    for path in ETC_FILES:
-        kind = source.kind(path)
-        if kind == "file":
-            cap.copy_file(path)
-        elif kind == "symlink":
-            try:
-                writer.add_symlink(path, cap.s_str(source.readlink(path)))
-            except OSError as exc:
-                writer.add_error(cap.s_str(exc.strerror or "readlink failed"), path=path)
+    cap.copy_etc_files()
     cap.capture_commands()
     cap.capture_journal(since)
 
